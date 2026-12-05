@@ -1,0 +1,128 @@
+name: Build APK
+on: [push, workflow_dispatch]
+permissions:
+  contents: write
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+      - name: Create Android project
+        run: |
+          mkdir -p app/src/main/java/app/tgclient app/src/main/python
+          cp tg_client.py app/src/main/python/
+          cat > settings.gradle <<'EOF'
+          pluginManagement {
+            repositories { google(); mavenCentral(); gradlePluginPortal(); maven { url "https://chaquo.com/maven" } }
+          }
+          dependencyResolutionManagement {
+            repositories { google(); mavenCentral() }
+          }
+          rootProject.name = "tgclient"
+          include ":app"
+          EOF
+          cat > build.gradle <<'EOF'
+          plugins {
+            id "com.android.application" version "8.7.3" apply false
+            id "com.chaquo.python" version "17.0.0" apply false
+          }
+          EOF
+          cat > app/build.gradle <<'EOF'
+          plugins {
+            id "com.android.application"
+            id "com.chaquo.python"
+          }
+          android {
+            namespace "app.tgclient"
+            compileSdk 34
+            defaultConfig {
+              applicationId "app.tgclient"
+              minSdk 24
+              targetSdk 34
+              versionCode 1
+              versionName "1.0"
+              ndk { abiFilters "arm64-v8a" }
+            }
+            compileOptions {
+              sourceCompatibility JavaVersion.VERSION_17
+              targetCompatibility JavaVersion.VERSION_17
+            }
+          }
+          chaquopy {
+            defaultConfig {
+              version "3.13"
+              pip { install "telethon" }
+            }
+          }
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.INTERNET"/>
+            <application android:label="Мой клиент" android:usesCleartextTraffic="true"
+                android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+              <activity android:name=".MainActivity" android:exported="true"
+                  android:configChanges="orientation|screenSize|keyboardHidden"
+                  android:windowSoftInputMode="adjustResize">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+            </application>
+          </manifest>
+          EOF
+          cat > app/src/main/java/app/tgclient/MainActivity.java <<'EOF'
+          package app.tgclient;
+
+          import android.app.Activity;
+          import android.os.Bundle;
+          import android.webkit.WebResourceError;
+          import android.webkit.WebResourceRequest;
+          import android.webkit.WebView;
+          import android.webkit.WebViewClient;
+          import com.chaquo.python.Python;
+          import com.chaquo.python.android.AndroidPlatform;
+
+          public class MainActivity extends Activity {
+            static boolean started;
+
+            @Override
+            protected void onCreate(Bundle b) {
+              super.onCreate(b);
+              if (!started) {
+                started = true;
+                if (!Python.isStarted()) Python.start(new AndroidPlatform(this));
+                final String dir = getFilesDir().getAbsolutePath();
+                new Thread(() -> Python.getInstance().getModule("tg_client").callAttr("run", dir)).start();
+              }
+              WebView w = new WebView(this);
+              setContentView(w);
+              w.getSettings().setJavaScriptEnabled(true);
+              w.getSettings().setDomStorageEnabled(true);
+              w.setWebViewClient(new WebViewClient() {
+                @Override
+                public void onReceivedError(WebView v, WebResourceRequest r, WebResourceError e) {
+                  if (r.isForMainFrame()) v.postDelayed(() -> v.loadUrl("http://localhost:8080"), 1000);
+                }
+              });
+              w.loadUrl("http://localhost:8080");
+            }
+          }
+          EOF
+      - name: Build
+        run: gradle assembleDebug --no-daemon
+      - name: Publish APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "v${{ github.run_number }}" app/build/outputs/apk/debug/app-debug.apk --title "APK ${{ github.run_number }}" --notes "Скачайте app-debug.apk и установите"
